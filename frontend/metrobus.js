@@ -69,7 +69,7 @@ function stopSearch(event) {
     const busStop = form.queryData.value.toString();
     let stopId;
 
-    if (busStop.length !== 7 ) {
+    if (busStop.length === 0 ) {
         errorNotification('Invalid stop number')
         return
     } else {
@@ -126,7 +126,7 @@ function routeSearch(event, format = 'metro') {
                 } else {
                     clearAndReturnNotification()
                     displaySchedule(data.bus)
-                    loaderNotification(...data.alerts)
+                    loaderNotification(...(data.alerts || []))
                     break;
                 }
         }
@@ -329,7 +329,7 @@ function listRouteStops(event, schedule) {
                     displayError(data.stop.Message)
                 } else {
                     clearAndReturnNotification()
-                    loaderNotification(...data.alerts)
+                    loaderNotification(...(data.alerts || []))
                     checkForBuses(data.stop, stopTime.StopID)
                 }
             }) 
