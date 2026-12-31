@@ -18,7 +18,8 @@ class MetroController < ApplicationController
   BUS_ROUTE_SCHEDULE_URL = 'https://api.wmata.com/Bus.svc/json/jRouteSchedule'
   BUS_ROUTES_URL = 'https://api.wmata.com/Bus.svc/json/jRoutes'
   BUS_ALERTS_URL = 'https://api.wmata.com/gtfs/bus-gtfsrt-alerts.pb'
-  BUS_PREDICTIONS_URL = 'https://api.wmata.com/NextBusService.svc/json/jPredictions/'
+  BUS_TRIP_UPDATES_URL = 'https://api.wmata.com/gtfs/bus-gtfsrt-tripupdates.pb'
+  BUS_STOP_SCHEDULE_URL = 'https://api.wmata.com/Bus.svc/json/jStopSchedule'
 
   STATIONS_URL = 'https://api.wmata.com/Rail.svc/json/jStations'
   RAIL_LINES_URL = 'https://api.wmata.com/Rail.svc/json/jLines'
@@ -35,14 +36,9 @@ class MetroController < ApplicationController
   end
 
   def bus_stop
-    unless CACHE.exists?("dc-stop-#{params[:StopId]}")
-      response = fetch_data(BUS_PREDICTIONS_URL, nil)
-      CACHE.setex("dc-stop-#{params[:StopId]}", QUARTER_MINUTE, response)
-    end
-
     render json: { 
       :alerts => CACHE.lrange("dc-alert-#{params[:routeId]}", 0, -1),
-      :stop => JSON.parse(CACHE.get("dc-stop-#{params[:StopId]}")) }.to_json
+      :stop => bus_predictions(params[:StopId]) }.to_json
   end
 
   def bus_route_list
@@ -137,6 +133,46 @@ class MetroController < ApplicationController
   end
 
   private
+
+  def bus_predictions(stop_id)
+    refresh_bus_arrivals unless CACHE.exists?('dc-bus-arrivals-fresh')
+    arrivals = JSON.parse(CACHE.hget('dc-bus-arrivals', stop_id.to_s) || '[]')
+    schedule = bus_stop_schedule(stop_id)
+
+    # Unknown stops get WMATA's own error message
+    return schedule if arrivals.empty? && schedule["Message"]
+
+    BusPredictions.for_stop(arrivals, schedule)
+  rescue Protobuf::Error, EOFError, JSON::ParserError => e
+    Rails.logger.error("Bus predictions failed: #{e.class}: #{e.message}")
+    { "Message" => "Bus predictions are currently unavailable." }
+  end
+
+  # The feed covers every stop, so it is decoded once and cached by stop
+  def refresh_bus_arrivals
+    feed = Transit_realtime::FeedMessage.decode(fetch_data(BUS_TRIP_UPDATES_URL, nil))
+    raise EOFError, "empty trip updates feed" if feed.header.nil?
+
+    arrivals = BusPredictions.by_stop(feed).transform_values(&:to_json)
+
+    CACHE.multi do |transaction|
+      transaction.del('dc-bus-arrivals')
+      transaction.mapped_hmset('dc-bus-arrivals', arrivals) if arrivals.any?
+      transaction.expire('dc-bus-arrivals', ONE_HOUR)
+      transaction.setex('dc-bus-arrivals-fresh', QUARTER_MINUTE, 1)
+    end
+  end
+
+  def bus_stop_schedule(stop_id)
+    key = "dc-stop-schedule-#{stop_id}"
+    cached = CACHE.get(key)
+    return JSON.parse(cached) if cached
+
+    response = fetch_data(BUS_STOP_SCHEDULE_URL, nil)
+    schedule = JSON.parse(response)
+    CACHE.setex(key, ONE_HOUR, response) if schedule["Stop"]
+    schedule
+  end
 
   def fetch_data(url, body)
     uri = URI(url)
