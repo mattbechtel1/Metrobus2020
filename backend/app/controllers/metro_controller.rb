@@ -115,7 +115,7 @@ class MetroController < ApplicationController
       bus_response = fetch_data(BUS_ALERTS_URL, "{body}")
       bus_feed = Transit_realtime::FeedMessage.decode(bus_response)
       
-      bus_feed.entity.filter { |entity| entity.id[0] == "1" }.each do |entity|
+      bus_feed.entity.each do |entity|
         entity.alert.informed_entity.each do |bus|
           CACHE.rpush("dc-alert-#{bus.route_id}", entity.alert.header_text.translation[0].text)
           CACHE.expire("dc-alert-#{bus.route_id}", TEN_MINUTES)
